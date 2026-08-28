@@ -62,6 +62,21 @@ jQuery(document).ready(function()
 	} // Zotpress DropDown Library
 
 
+	// Decode bibliography HTML without stripping CSL markup.
+	function zp_decode_bib_html( bib )
+	{
+		if ( ! bib ) return bib;
+		var parsed = new DOMParser().parseFromString( bib, "text/html" );
+		if ( ! parsed.body ) return bib;
+		if ( parsed.body.querySelector(".csl-entry, .csl-left-margin, .csl-right-inline, .csl-bib-body") )
+			return parsed.body.innerHTML;
+		var decoded = parsed.body.textContent;
+		if ( decoded && /<[a-z][\s\S]*>/i.test( decoded ) )
+			return decoded;
+		return parsed.body.innerHTML || bib;
+	}
+
+
 	// Corrects numeric citations
 	function zp_relabel_numbers(zpThisLib)
 	{
@@ -110,7 +125,15 @@ jQuery(document).ready(function()
 			},
 			success: function(data)
 			{
-				var zp_collections = jQuery.parseJSON( data );
+				var zp_collections;
+				try {
+					zp_collections = ( typeof data === "object" ) ? data : jQuery.parseJSON( data );
+				} catch (e) {
+					console.log("zp: collections JSON parse error", e);
+					jQuery("select.zp-Browse-Collections-Select", zpThisLib).removeClass("loading").find(".loading").remove();
+					return;
+				}
+
 				var zp_collection_options = "";
 
 				// Remove cached bib before adding updates
@@ -216,7 +239,13 @@ jQuery(document).ready(function()
 			},
 			success: function(data)
 			{
-				var zp_tags = jQuery.parseJSON( data );
+				var zp_tags;
+				try {
+					zp_tags = ( typeof data === "object" ) ? data : jQuery.parseJSON( data );
+				} catch (e) {
+					console.log("zp: tags JSON parse error", e);
+					return;
+				}
 
 				var zp_tag_options = "<option class='zp-List-Tags-Select' name='zp-List-Tags-Select'>--"+zpShortcodeAJAX.txt_notagsel+"--</option>\n";
 				if ( zpThisLibProps.zpTagId ) zp_tag_options = "<option value='toplevel' class='toplevel'>--"+zpShortcodeAJAX.txt_unsettag+"--</option>\n";
@@ -332,12 +361,23 @@ jQuery(document).ready(function()
 			},
 			success: function(data)
 			{
-				var zp_items = jQuery.parseJSON( data );
+				var zp_items;
+				try {
+					zp_items = ( typeof data === "object" ) ? data : jQuery.parseJSON( data );
+				} catch (e) {
+					console.log("zp: library items JSON parse error", e);
+					return;
+				}
+
+				if ( ! zp_items || ! zp_items.data || ! Array.isArray(zp_items.data) ) {
+					console.log("zp: unexpected library items payload", zp_items);
+					return;
+				}
 								
 				// 7.4: Major change to passing and parsing bib HTML
 				jQuery.each( zp_items.data, function (i, ic) {
-					var ic_decode = new DOMParser().parseFromString(ic.bib, "text/html");
-					zp_items.data[i].bib = ic_decode.documentElement.textContent;
+					if ( ic && ic.bib )
+						zp_items.data[i].bib = zp_decode_bib_html( ic.bib );
 				});
 
 				// Remove cached bib before adding updates
@@ -546,9 +586,8 @@ jQuery(document).ready(function()
 							var sortby = jQuery(".ZP_SORTBY", zpThisLib).text();
 							var orderby = jQuery(".ZP_ORDER", zpThisLib).text();
 
-							// Re-sort if not numbered and sorting by author or date
-							if ( ["author","date"].indexOf(sortby) !== -1
-									&& jQuery("div.zp-List .csl-left-margin", zpThisLib).length == 0 )
+							// Re-sort when sorting by author or date, then re-number
+							if ( ["author","date"].indexOf(sortby) !== -1 )
 							{
 								var sortOrder = "data-zp-author-year";
 								if ( sortby == "date") sortOrder = "data-zp-year-author";

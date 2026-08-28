@@ -49,9 +49,13 @@ jQuery(document).ready(function()
 			// First, get encoded/serialized JSON data from PHP:
 			if ( jQuery(".ZP_JSON", $instance).text().trim().length > 0 )
 			{
-				var zp_items = JSON.parse(decodeURIComponent(zp_params.zpJSON));
-
-				zp_process_intext ($instance, zp_params.zpItemkey, zp_items, zp_params, false);
+				try {
+					var zp_items = JSON.parse(decodeURIComponent(zp_params.zpJSON));
+					zp_process_intext ($instance, zp_params.zpItemkey, zp_items, zp_params, false);
+				} catch (e) {
+					console.log("zp: cached in-text JSON could not be parsed", e);
+					zp_get_items ( 0, 0, $instance, zp_params, false );
+				}
 			}
 			else // Assume no cache:
 			{
@@ -114,12 +118,30 @@ jQuery(document).ready(function()
 			},
 			success: function(data)
 			{
-				var zp_items = jQuery.parseJSON( data );
+				var zp_items;
+				try {
+					zp_items = ( typeof data === "object" ) ? data : jQuery.parseJSON( data );
+				} catch (e) {
+					console.log("zp: in-text JSON parse error", e);
+					return;
+				}
+
+				if ( ! zp_items || ! zp_items.data || ! Array.isArray(zp_items.data) ) {
+					console.log("zp: unexpected in-text payload", zp_items);
+					return;
+				}
 				
 				// 7.4: Major change to passing and parsing bib HTML
 				jQuery.each( zp_items.data, function (i, ic) {
-					var ic_decode = new DOMParser().parseFromString(ic.bib, "text/html");
-					zp_items.data[i].bib = ic_decode.documentElement.textContent;
+					if ( ic && ic.bib ) {
+						var parsed = new DOMParser().parseFromString(ic.bib, "text/html");
+						if ( parsed.body && parsed.body.querySelector(".csl-entry, .csl-left-margin") )
+							zp_items.data[i].bib = parsed.body.innerHTML;
+						else if ( parsed.body && /<[a-z][\s\S]*>/i.test( parsed.body.textContent || "" ) )
+							zp_items.data[i].bib = parsed.body.textContent;
+						else if ( parsed.body )
+							zp_items.data[i].bib = parsed.body.innerHTML;
+					}
 				});
 
 				zp_totalItems += zp_items.data.length;
@@ -213,7 +235,9 @@ jQuery(document).ready(function()
 
 
 				// Then, continue with other requests, if they exist
-				if ( zp_items.meta.request_next != false 
+				if ( zp_items.hasOwnProperty("meta") 
+						&& zp_items.meta.hasOwnProperty("request_next") 
+						&& zp_items.meta.request_next != false 
 						&& zp_items.meta.request_next != "false" )
 				{
 					zp_get_items ( zp_items.meta.request_next, zp_items.meta.request_last, $instance, params, update );
@@ -545,7 +569,8 @@ jQuery(document).ready(function()
 					}
 
 					// Get year or n.d.
-					if ( item_data[item.key].meta.hasOwnProperty("parsedDate") )
+					if ( item_data[item.key].hasOwnProperty("meta")
+							&& item_data[item.key].meta.hasOwnProperty("parsedDate") )
 						item_year = item_data[item.key].meta.parsedDate.substring(0, 4);
 					else
 						item_year = "n.d.";
@@ -677,14 +702,17 @@ jQuery(document).ready(function()
 				// REVIEW: Assumes abbr. author plus full date is "unique"
 				var tempItemDate = "0000";
 				var tempItemYear = "0000";
-				if ( item_data[item.key].meta.hasOwnProperty('parsedDate') ) {
+				if ( item_data[item.key].hasOwnProperty("meta") 
+						&& item_data[item.key].meta.hasOwnProperty('parsedDate') )
+				{
 					tempItemDate = item_data[item.key].meta.parsedDate;
 					tempItemYear = item_data[item.key].meta.parsedDate.substring(0, 4);
 				}
 	
 				// Author
 				var tempAuthor = "";
-				if ( item_data[item.key].meta.hasOwnProperty('creatorSummary') )
+				if ( item_data[item.key].hasOwnProperty("meta") 
+						&& item_data[item.key].meta.hasOwnProperty('creatorSummary') )
 					tempAuthor = item_data[item.key].meta.creatorSummary.replace( /['" ]/g, "-" );
 	
 				intext_citation[cindex]["year"] = tempItemYear;
@@ -766,14 +794,16 @@ jQuery(document).ready(function()
 			var tempItemYear = "0000";
 			// if ( item.data.hasOwnProperty('date') )
 			// 	tempItemDate = item.data.date;
-			if ( item.meta.hasOwnProperty('parsedDate') ) {
+			if ( item.hasOwnProperty("meta")
+					&& item.meta.hasOwnProperty('parsedDate') ) {
 				tempItemDate = item.meta.parsedDate;
 				tempItemYear = item.meta.parsedDate.substring(0, 4);
 			}
 
 			// Author
 			var tempAuthor = "";
-			if ( item.meta.hasOwnProperty('creatorSummary') )
+			if ( item.hasOwnProperty("meta")
+					&& item.meta.hasOwnProperty('creatorSummary') )
 				tempAuthor = item.meta.creatorSummary.replace( /['" ]/g, "-" );
 
 			// Title

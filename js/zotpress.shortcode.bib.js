@@ -43,6 +43,7 @@ jQuery(document).ready(function()
 			
 			// zp_params.zpUsedCache = false; if ( jQuery(".ZP_USED_CACHE", $instance).text().trim().length > 0 && jQuery(".ZP_USED_CACHE", $instance).text() == "true" ) zp_params.zpUsedCache = true;
 			zp_params.zpUpdateNeeded = false; if ( jQuery(".ZP_UPDATENEEDED", $instance).text().trim().length > 0 && jQuery(".ZP_UPDATENEEDED", $instance).text() == "true" ) zp_params.zpUpdateNeeded = true;
+			zp_params.zpCacheTimer = false; if ( jQuery(".ZP_CACHETIMER", $instance).text().trim().length > 0 ) zp_params.zpCacheTimer = jQuery(".ZP_CACHETIMER", $instance).text();
 			zp_params.zpJSON = false; if ( jQuery(".ZP_JSON", $instance).text().trim().length > 0 ) zp_params.zpJSON = jQuery(".ZP_JSON", $instance).text().trim();
 
 			zp_params.zpForceNumsCount = 1;
@@ -59,14 +60,18 @@ jQuery(document).ready(function()
 			}
 
 
-			// else // Use cache
-			// {
-				// First, get encoded/serialized JSON data from PHP:
-				var zp_items = JSON.parse(decodeURIComponent(zp_params.zpJSON));
-				
-				// Then (re)format:
-				zp_bib_reformat( $instance, zp_items, zp_params );
-				console.log('---');
+			if ( zp_params.zpJSON )
+			{
+				try {
+					var zp_items = JSON.parse(decodeURIComponent(zp_params.zpJSON));
+					
+					zp_bib_reformat( $instance, zp_items, zp_params );
+					console.log('---');
+				} catch (e) {
+					console.log('zp: cached bibliography JSON could not be parsed', e);
+					$fromScratch = true;
+				}
+			}
 
 				// Second, check for updates and update, if needed:
 				// TEST: Big changes
@@ -166,11 +171,52 @@ jQuery(document).ready(function()
 
 
 
-	// Get list items:
+	// Decode bibliography HTML without stripping CSL markup.
+	// 7.4 used textContent, which turned "<div class='csl-left-margin'>1.</div>"
+	// into a literal "1." that could not be reindexed after later batches.
+	function zp_decode_bib_html( bib )
+	{
+		if ( ! bib ) return bib;
+
+		var parsed = new DOMParser().parseFromString( bib, "text/html" );
+		if ( ! parsed.body ) return bib;
+
+		if ( parsed.body.querySelector(".csl-entry, .csl-left-margin, .csl-right-inline, .csl-bib-body") )
+			return parsed.body.innerHTML;
+
+		var decoded = parsed.body.textContent;
+		if ( decoded && /<[a-z][\s\S]*>/i.test( decoded ) )
+			return decoded;
+
+		return parsed.body.innerHTML || bib;
+	}
+
+
+	// Reindex numbered CSL labels in current visual order.
+	function zp_renumber_csl_entries( $list, $instance )
+	{
+		var $margins = jQuery(".csl-left-margin", $list);
+		if ( $margins.length === 0 ) return;
+
+		var style = jQuery(".ZP_STYLE", $instance).text().trim();
+		if ( style === "american-antiquity" ) return;
+
+		var n = 1;
+		$margins.each( function()
+		{
+			var $el = jQuery(this);
+			var text = $el.text();
+			if ( /\d+/.test( text ) )
+				$el.text( text.replace( /\d+/, n ) );
+			else
+				$el.text( n + "." );
+			n++;
+		});
+	}
 	function zp_get_items ( request_start, request_last, $instance, params, update )
 	{
 		console.log('zp: calling zp_get_items with update check?', update);
-		console.log('zp: is an update needed?', params.zpUpdateNeeded);
+		console.log('zp: is an update needed?', params.zpUpdateNeeded, '(every '+params.zpCacheTimer+' mins)');
 		
 		if ( typeof(request_start) === "undefined" || request_start == "false" || request_start == "" )
 			request_start = 0;
@@ -228,7 +274,23 @@ jQuery(document).ready(function()
 			},
 			success: function(data)
 			{
-				var zp_items = jQuery.parseJSON( data );
+				if ( ! data || ( typeof data === "string" && data.trim() === "" ) ) {
+					console.log("zp: empty bibliography response");
+					return;
+				}
+
+				var zp_items;
+				try {
+					zp_items = ( typeof data === "object" ) ? data : jQuery.parseJSON( data );
+				} catch (e) {
+					console.log("zp: bibliography JSON parse error", e);
+					return;
+				}
+
+				if ( ! zp_items || typeof zp_items !== "object" ) {
+					console.log("zp: unexpected bibliography payload", zp_items);
+					return;
+				}
 				
 				// Account for Zotero errors
 				// QUESTION: Did something change? Now have to ref [0]
@@ -264,10 +326,16 @@ jQuery(document).ready(function()
 				// Success! Process as items
 				else
 				{
+					if ( ! zp_items.data || ! Array.isArray(zp_items.data) ) {
+						console.log("zp: bibliography data was not an array", zp_items.data);
+						return;
+					}
+
 					// 7.4: Major change to passing and parsing bib HTML
 					jQuery.each( zp_items.data, function (i, ic) {
-						var ic_decode = new DOMParser().parseFromString(ic.bib, "text/html");
-						zp_items.data[i].bib = ic_decode.documentElement.textContent;
+						if ( ic && ic.bib ) {
+							zp_items.data[i].bib = zp_decode_bib_html( ic.bib );
+						}
 					});
 					
 					zp_totalItems += zp_items.data.length;
@@ -445,25 +513,8 @@ jQuery(document).ready(function()
 						}
 
 
-						// Fix incorrect numbering in existing numbered style
-						// Ignore: american-antiquity
-						if ( jQuery("#"+zp_items.instance+" .zp-List .csl-left-margin").length > 0
-								&& ( jQuery(".ZP_STYLE", $instance).text().trim().length > 0
-							 			&& jQuery(".ZP_STYLE", $instance).text().trim() != 'american-antiquity' ) )
-						{
-							params.zpForceNumsCount = 1;
-
-							jQuery("#"+zp_items.instance+" .zp-List .csl-left-margin").each( function( index, item )
-							{
-								var item_content = jQuery(item).text();
-								item_content = item_content.replace( item_content.match(/\d+/)[0], params.zpForceNumsCount );
-								jQuery(item).text( item_content );
-
-								params.zpForceNumsCount++;
-							});
-						}
-
-						// Re-sort, if needed
+						// Sort/group first, then number in the resulting visual order.
+						// Numbering before reformat left new batches stuck as "1."
 						zp_bib_reformat( $instance, zp_items, params );
 
 						// Then, continue with other requests, if they exist:
@@ -711,6 +762,8 @@ jQuery(document).ready(function()
 			}); // each orderedType
 		} // Titles situation
 
+		zp_renumber_csl_entries( jQuery("#"+zp_items.instance+" .zp-List"), $instance );
+
 	} // function zp_bib_reformat()
 
 
@@ -719,15 +772,15 @@ jQuery(document).ready(function()
 	{
 		console.log('zp: running typical sort for instance ', zp_items.instance);
 
-		// Re-sort if not numbered and sorting by author or date
-		if ( ['author', 'date'].indexOf(sortby) !== -1
-				&& jQuery('#'+zp_items.instance+' .zp-List .csl-left-margin').length == 0 )
+		// Re-sort when sorting by author or date. Numbered CSL labels are
+		// rewritten after this in zp_bib_reformat().
+		if ( ['author', 'date'].indexOf(sortby) !== -1 )
 		{
 			jQuery('#'+zp_items.instance+' .zp-List div.zp-Entry').sort(
 				function(a,b)
 				{
-					var an = a.getAttribute(sortOrder).toLowerCase(),
-						bn = b.getAttribute(sortOrder).toLowerCase();
+					var an = (a.getAttribute(sortOrder) || "").toLowerCase(),
+						bn = (b.getAttribute(sortOrder) || "").toLowerCase();
 
 					if (an > bn)
 						if ( orderby == 'asc' )
