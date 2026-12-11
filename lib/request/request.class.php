@@ -491,7 +491,7 @@ if ( ! class_exists('ZotpressRequest') )
                         // If not an item, e.g., if attachment, PDF, etc.
                         $json = $data;
                         $tags = false;
-                        $headers = $response["headers"];
+                        $headers = wp_json_encode( wp_remote_retrieve_headers( $response )->getAll() );
                     }
                 }
 
